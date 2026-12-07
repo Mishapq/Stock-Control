@@ -51,14 +51,14 @@ Stock-Control/
 │   ├── js/
 │   └── fonts/
 ├── tests/                 Automated tests
-├── docs/                  Guide in Russian, screenshots
+├── docs/                  Guide and screenshots
 ├── start.bat, start.sh    Start the system
 ├── reset_demo.bat         Load fresh demo data
 ├── docker-compose.yml     PostgreSQL (optional)
 └── requirements.txt       Python packages
 ```
 
-Formulas, a 5-minute demo script, PostgreSQL setup and known limits: [docs/guide_ru.md](docs/guide_ru.md) (in Russian).
+Formulas, a 5-minute demo script, PostgreSQL setup and known limits: [docs/guide.md](docs/guide.md).
 
 ## More screenshots
 
