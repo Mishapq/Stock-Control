@@ -8,7 +8,33 @@ const uah = (v, d = 0) => "₴" + num(v, d);
 const pct = v => v == null ? "n/a" : Math.round(v * 100) + "%";
 const day = s => new Date(s.slice(0, 10) + "T12:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 const days = n => `${n} ${n === 1 ? "day" : "days"}`;
-const MODEL = { average: "28-day average", weekday: "weekday profile", poisson: "Poisson regression" };
+const MODEL = { average: "28-day average", weekday: "weekday profile", poisson: "Poisson regression", estimate: "your estimate blended with the sales so far" };
+/* A product with little history: "New product" (under 14 days of sales) or "Learning" (not enough for the backtest). */
+const learn = r => r.status === "new" ? pill("New product", "blue") + " " : r.status === "learning" ? pill("Learning", "amber") + " " : "";
+/* Read a CSV file: separator ; , or tab, quoted cells, first row = column names. */
+function parseCsv(text) {
+  text = text.replace(/^\uFEFF/, "");
+  const first = text.split(/\r?\n/, 1)[0], sep = [";", ",", "\t"].map(c => [c, first.split(c).length]).sort((a, b) => b[1] - a[1])[0][0];
+  const rows = []; let row = [], cell = "", quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else quoted = false; } else cell += ch; }
+    else if (ch === '"') quoted = true;
+    else if (ch === sep) { row.push(cell); cell = ""; }
+    else if (ch === "\n" || ch === "\r") { if (ch === "\r" && text[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
+    else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  const [head, ...body] = rows.filter(r => r.some(x => x.trim()));
+  if (!head) return [];
+  const keys = head.map(h => h.trim().toLowerCase().replace(/\s+/g, "_"));
+  return body.map(r => Object.fromEntries(keys.map((k, i) => [k, (r[i] ?? "").trim()])));
+}
+/* Numbers become numbers (comma decimals are fine), empty cells are left out so the defaults apply. */
+function typed(rows, numeric) {
+  return rows.map(r => Object.fromEntries(Object.entries(r).filter(([, v]) => v !== "").map(([k, v]) => [k, numeric.includes(k) ? Number(v.replace(",", ".")) : v])));
+}
+const isoDate = v => /^(\d{1,2})[./](\d{1,2})[./](\d{4})$/.test(v) ? v.replace(/^(\d{1,2})[./](\d{1,2})[./](\d{4})$/, (m, d, mo, y) => `${y}-${mo.padStart(2, "0")}-${d.padStart(2, "0")}`) : v;
 const TYPE = { receipt: "Receipt", sale: "Sale", transfer: "Transfer", writeoff: "Write-off", count: "Stocktake" };
 const ROLE = { admin: "Administrator", manager: "Manager", salesperson: "Salesperson" };
 /* Picture for a product: first keyword found in its name, then a box. */
@@ -211,11 +237,11 @@ const pages = {
     const list = await api("products"), boss = state.user.role !== "salesperson";
     main.innerHTML = `<div class="head"><div><h1>Products</h1><p class="soft">${num(list.filter(p => p.active).length)} on sale</p></div>${boss ? `<div class="row"><button id="cat">Add category</button><button id="sup">Add supplier</button><button class="main" id="add">Add product</button></div>` : ""}</div>
       <section><div class="row"><label>Search<input id="q" placeholder="Name, SKU or barcode"></label><label>Category<select id="c"><option value="0">All categories</option>${options(state.meta.categories)}</select></label><label>Show<select id="s"><option value="">On sale</option><option value="low">At or below minimum</option><option value="off">Archived</option></select></label></div>
-      <div class="scroll" style="margin-top:14px"><table><thead><tr><th>SKU<th>Product<th>Category<th class="r">Price${boss ? `<th class="r">Cost` : ""}<th class="r">Sales floor<th class="r">Warehouse<th class="r">Minimum<th></tr></thead><tbody></tbody></table></div></section>`;
+      <div class="scroll" style="margin-top:14px"><table><thead><tr><th>SKU<th>Product<th>Category<th class="r">Price${boss ? `<th class="r">Cost` : ""}<th class="r">Sales floor<th class="r">Warehouse<th class="r">Minimum<th class="r">Shelf life<th></tr></thead><tbody></tbody></table></div></section>`;
     const draw = () => {
       const q = $("#q").value.trim().toLowerCase(), c = +$("#c").value, s = $("#s").value;
       const rows = list.filter(p => (s === "off") !== !!p.active && (!c || p.category_id === c) && (s !== "low" || p.floor + p.warehouse <= p.min_stock) && [p.name, p.sku, p.barcode].some(v => v.toLowerCase().includes(q)));
-      $("tbody").innerHTML = rows.map(p => `<tr><td>${esc(p.sku)}<td><button class="link" data-label="${p.id}">${pic(p.name)}<span>${esc(p.name)}</span></button><td>${esc(p.category)}<td class="r">${uah(p.price, 2)}${boss ? `<td class="r">${uah(p.cost, 2)}` : ""}<td class="r">${p.floor ? num(p.floor) : pill("0", "red")}<td class="r">${num(p.warehouse)}<td class="r">${num(p.min_stock)}<td class="r">${boss ? `<button data-forecast="${p.id}">Forecast</button> <button data-edit="${p.id}">Edit</button>` : ""}</tr>`).join("") || `<tr><td colspan="9">No products match these filters.</td></tr>`;
+      $("tbody").innerHTML = rows.map(p => `<tr><td>${esc(p.sku)}<td><button class="link" data-label="${p.id}">${pic(p.name)}<span>${esc(p.name)}</span></button><td>${esc(p.category)}<td class="r">${uah(p.price, 2)}${boss ? `<td class="r">${uah(p.cost, 2)}` : ""}<td class="r">${p.floor ? num(p.floor) : pill("0", "red")}<td class="r">${num(p.warehouse)}<td class="r">${num(p.min_stock)}<td class="r">${p.shelf_life_days ? days(p.shelf_life_days) : ""}<td class="r">${boss ? `<button data-forecast="${p.id}">Forecast</button> <button data-edit="${p.id}">Edit</button>` : ""}</tr>`).join("") || `<tr><td colspan="10">No products match these filters.</td></tr>`;
     };
     $("#q").oninput = $("#c").onchange = $("#s").onchange = draw; draw();
     main.onclick = e => {
@@ -226,7 +252,7 @@ const pages = {
     if (!boss) return;
     $("#add").onclick = () => productForm();
     $("#cat").onclick = () => dialog(`<h2>Add category</h2><div class="grid"><label class="wide">Name<input name="name" required maxlength="80"></label></div>`, { label: "Add category", run: async f => { await api("categories", { name: f.get("name") }); await refresh("Category added"); } });
-    $("#sup").onclick = () => dialog(`<h2>Add supplier</h2><div class="grid"><label class="wide">Name<input name="name" required maxlength="80"></label><label class="wide">Email<input name="email" type="email"></label><label>Delivery time, days<input name="lead" type="number" min="1" max="30" value="3" required></label><label>Days between orders<input name="review" type="number" min="1" max="14" value="7" required></label></div>`, { label: "Add supplier", run: async f => { await api("suppliers", { name: f.get("name"), email: f.get("email"), lead_time_days: +f.get("lead"), review_days: +f.get("review") }); await refresh("Supplier added"); } });
+    $("#sup").onclick = () => dialog(`<h2>Add supplier</h2><div class="grid"><label class="wide">Name<input name="name" required maxlength="80"></label><label class="wide">Email<input name="email" type="email"></label><label>Delivery time, days<input name="lead" type="number" min="1" max="30" value="3" required></label><label>Days between orders<input name="review" type="number" min="1" max="14" value="7" required></label><label class="wide">Delivery is usually off by, days (0 = always on time)<input name="sd" type="number" min="0" max="10" step="0.1" value="0.5" required></label></div>`, { label: "Add supplier", run: async f => { await api("suppliers", { name: f.get("name"), email: f.get("email"), lead_time_days: +f.get("lead"), review_days: +f.get("review"), lead_time_sd: +f.get("sd") }); await refresh("Supplier added"); } });
   },
 
   async stock(main) {
@@ -234,13 +260,15 @@ const pages = {
     main.innerHTML = `<div class="head"><div><h1>Stock operations</h1><p class="soft">Receive, move, write off and count goods. Every change is kept in the journal.</p></div></div>
       <section><form id="op"><div class="row"><label>Operation<select name="type"><option value="receipt">Receipt</option><option value="transfer">Transfer</option><option value="writeoff">Write-off</option><option value="count">Stocktake</option></select></label>
         <label style="flex-grow:2">Barcode, SKU or name<input name="product" list="plist" required autocomplete="off"><datalist id="plist">${list.map(p => `<option value="${esc(p.name)}">${esc(p.sku)} ${esc(p.barcode)}</option>`).join("")}</datalist></label>
-        <label><span id="where"></span><select name="location">${options(state.meta.locations)}</select></label><label style="flex-basis:90px"><span id="howmany"></span><input name="qty" type="number" min="0" step="1" required></label><label>Note<input name="note" maxlength="200"></label><button class="main">Save</button></div><p class="small soft" id="now" style="margin:8px 0 0"></p></form></section>
+        <label><span id="where"></span><select name="location">${options(state.meta.locations)}</select></label><label style="flex-basis:90px"><span id="howmany"></span><input name="qty" type="number" min="0" step="1" required></label><label id="expwrap" style="display:none">Expires on<input name="expires" type="date"></label><label>Note<input name="note" maxlength="200"></label><button class="main">Save</button></div><p class="small soft" id="now" style="margin:8px 0 0"></p></form></section>
       <section><div class="head in"><h2>Journal, last 200 entries</h2><select id="filter" style="width:auto" aria-label="Filter by operation"><option value="">All operations</option>${Object.entries(TYPE).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></div><div class="scroll"><table><thead><tr><th>Time<th>Operation<th>Product<th class="r">Quantity<th>From<th>To<th>Who<th>Note</tr></thead><tbody></tbody></table></div></section>`;
     const f = $("#op"), pick = () => { const q = f.product.value.trim().toLowerCase(); return q && list.find(p => [p.barcode, p.sku.toLowerCase(), p.name.toLowerCase()].includes(q)); };
     const hint = () => {
       $("#where").textContent = { receipt: "To", transfer: "From", writeoff: "From", count: "Counted in" }[f.type.value];
       $("#howmany").textContent = f.type.value === "count" ? "Counted" : "Quantity"; f.note.required = f.type.value === "writeoff";
-      const p = pick(); $("#now").textContent = p ? `${p.name}: ${num(p.floor)} on the sales floor, ${num(p.warehouse)} in the warehouse.` : f.type.value === "writeoff" ? "Write the reason in the note, for example “expired”." : "";
+      const p = pick(), dated = f.type.value === "receipt" && p && p.shelf_life_days;
+      $("#expwrap").style.display = dated ? "" : "none"; if (!dated) f.expires.value = "";
+      $("#now").textContent = p ? `${p.name}: ${num(p.floor)} on the sales floor, ${num(p.warehouse)} in the warehouse.${dated ? ` Shelf life ${days(p.shelf_life_days)}: leave the date empty to use today plus ${days(p.shelf_life_days)}.` : ""}` : f.type.value === "writeoff" ? "Write the reason in the note, for example “expired”." : "";
     };
     f.onchange = f.oninput = hint; hint();
     f.product.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); if (pick()) { hint(); f.qty.focus(); } } };
@@ -252,7 +280,7 @@ const pages = {
     f.onsubmit = e => {
       e.preventDefault(); const p = pick(); if (!p) return toast("Choose a product from the list or scan its barcode.", true);
       act($("button", f), async () => {
-        const r = await api("movements", { type: f.type.value, product_id: p.id, qty: +f.qty.value, location_id: +f.location.value, note: f.note.value });
+        const r = await api("movements", { type: f.type.value, product_id: p.id, qty: +f.qty.value, location_id: +f.location.value, note: f.note.value, expires_on: f.expires.value || undefined });
         toast(`${TYPE[f.type.value]} saved: ${p.name}` + (r.difference != null ? `, difference ${r.difference > 0 ? "+" : ""}${r.difference}` : "")); badge(); await pages.stock(main);
       });
     };
@@ -265,7 +293,7 @@ const pages = {
     const open = orders.filter(o => o.status === "ordered"), closed = orders.filter(o => o.status !== "ordered"), today = new Date().toLocaleDateString("sv");
     const orderRow = o => `<tr><td>${o.id}<td>${esc(o.supplier)}<td>${o.items.map(i => `${esc(i.name)} × ${num(i.qty)}`).join("<br>")}<td class="r">${uah(o.total)}`;
     main.innerHTML = `<div class="head"><div><h1>Orders</h1><p class="soft">Quantities come from the demand forecast. Change them if you know better.</p></div></div>
-      ${groups.map(g => `<section><div class="head in"><div><h2>${esc(g[0].supplier)}</h2><span class="soft">Delivers in ${days(g[0].lead_time_days)}, ordered every ${g[0].review_days === 1 ? "day" : days(g[0].review_days)}</span></div><button class="main" data-order="${g[0].supplier_id}">Create order</button></div><div class="scroll"><table><tr><th>Product<th>Why<th class="r">Pack<th class="r">Order<th class="r">Cost</tr>${g.map(r => `<tr><td>${prod(r.name, r.id)}<td class="small">${stockNote(r)}<br>${r.has_forecast ? `Expected sales for ${days(r.lead_time_days + r.review_days)}: ${num(r.demand_cover)}. Order when stock falls to ${num(r.reorder_point)}.` : `No sales history yet, so only the minimum of ${num(r.min_stock)} is used.`}<td class="r">${num(r.pack_size)}<td class="r"><input class="qty" type="number" min="0" step="${r.pack_size}" value="${r.qty}" data-p="${r.id}" data-cost="${r.cost}" data-s="${r.supplier_id}" aria-label="Order quantity of ${esc(r.name)}"><td class="r cost">${uah(r.qty * r.cost)}</tr>`).join("")}</table></div></section>`).join("") || `<section><h2>Nothing to order today</h2><p>Stock and open orders cover the expected demand.</p></section>`}
+      ${groups.map(g => `<section><div class="head in"><div><h2>${esc(g[0].supplier)}</h2><span class="soft">Delivers in ${days(g[0].lead_time_days)}, ordered every ${g[0].review_days === 1 ? "day" : days(g[0].review_days)}</span></div><button class="main" data-order="${g[0].supplier_id}">Create order</button></div><div class="scroll"><table><tr><th>Product<th>Why<th class="r">Pack<th class="r">Order<th class="r">Cost</tr>${g.map(r => `<tr><td>${prod(r.name, r.id)}<td class="small">${stockNote(r)}<br>${learn(r)}${r.has_forecast ? `Expected sales for ${days(r.lead_time_days + r.review_days)}: ${num(r.demand_cover)}. Order when stock falls to ${num(r.reorder_point)}.${r.shelf_limited ? ` Limited to what can sell within the ${days(r.shelf_life_days)} of shelf life.` : ""}` : `No sales history yet, so only the minimum of ${num(r.min_stock)} is used. You can give an expected daily demand in the product.`}<td class="r">${num(r.pack_size)}<td class="r"><input class="qty" type="number" min="0" step="${r.pack_size}" value="${r.qty}" data-p="${r.id}" data-cost="${r.cost}" data-s="${r.supplier_id}" aria-label="Order quantity of ${esc(r.name)}"><td class="r cost">${uah(r.qty * r.cost)}</tr>`).join("")}</table></div></section>`).join("") || `<section><h2>Nothing to order today</h2><p>Stock and open orders cover the expected demand.</p></section>`}
       <section><h2>On the way</h2><div class="scroll"><table><tr><th>No.<th>Supplier<th>Products<th class="r">Cost<th>Expected<th></tr>${open.map(o => `${orderRow(o)}<td class="${o.expected_on < today ? "bad" : ""}">${o.expected_on === today ? pill("Today", "green") : day(o.expected_on)}${o.expected_on < today ? ", late" : ""}<td class="r"><button data-receive="${o.id}">Receive</button> <button data-csv="${o.id}">CSV</button> <button data-cancel="${o.id}">Cancel</button></tr>`).join("") || `<tr><td colspan="6">No open orders.</td></tr>`}</table></div></section>
       <div class="two"><section><h2>Order within a week</h2><table><tr><th>Product<th class="r">Order in</tr>${soon.map(r => `<tr><td>${prod(r.name, r.id)}<td class="r">${days(r.order_in_days)}</tr>`).join("") || `<tr><td colspan="2">Nothing.</td></tr>`}</table></section>
       <section><h2>Forecast accuracy</h2>${q.error == null ? "<p>Accuracy appears after about three months of sales.</p>" : `<p>Average daily error over the last 14 days: <b>${pct(q.error)}</b>. A plain 28-day average gives ${pct(q.baseline_error)}.</p><p class="small soft">Best model by product: ${Object.entries(q.models).filter(m => m[1]).map(([m, n]) => `${MODEL[m]} ${n}`).join(", ")}.</p>`}</section></div>
@@ -287,12 +315,15 @@ const pages = {
 
   async reports(main, period = 90) {
     const [sales, abc, turn] = await Promise.all(["sales", "abc", "turnover"].map(r => api(`reports/${r}?days=${period}`)));
+    const acc = await api("reports/forecast");
+    const accRow = (name, g) => `<tr><td>${name}<td class="r">${num(g.products)}<td class="r">${pct(g.models.average)}<td class="r">${pct(g.models.weekday)}<td class="r">${pct(g.models.poisson)}<td class="r"><b>${pct(g.selected)}</b></tr>`;
     const sum = k => sales.reduce((s, r) => s + r[k], 0), max = Math.max(1, ...abc.map(r => r.revenue)), top = Math.max(.1, ...turn.rows.map(r => r.turnover || 0));
     const groups = ["A", "B", "C"].map(c => { const g = abc.filter(r => r.cls === c); return { c, n: g.length, share: g.reduce((s, r) => s + r.share, 0) }; });
     const tRow = r => `<tr><td>${esc(r.category)}<td style="width:26%">${r === turn.total ? "" : `<span class="mini" style="width:${(r.turnover || 0) / top * 100}%"></span>`}<td class="r">${r.turnover == null ? "n/a" : num(r.turnover, 1)}<td class="r">${r.days_of_stock == null ? "n/a" : num(r.days_of_stock, 1)}<td class="r">${uah(r.avg_stock)}</tr>`;
     main.innerHTML = `<div class="head"><div><h1>Reports</h1><p class="soft">${day(sales[0].day)} to ${day(sales.at(-1).day)}. Today is not included.</p></div><div class="row"><select id="period" style="width:auto" aria-label="Period">${[30, 90, 180, 365].map(d => `<option value="${d}" ${d === period ? "selected" : ""}>Last ${d} days</option>`).join("")}</select><button id="print">Print</button></div></div>
       <section class="figures"><div><div class="num">${uah(sum("revenue"))}</div><span class="soft">revenue</span></div><div><div class="num">${uah(sum("profit"))}</div><span class="soft">gross profit, ${pct(sum("revenue") ? sum("profit") / sum("revenue") : null)} of revenue</span></div><div><div class="num">${num(sum("units"))}</div><span class="soft">units sold</span></div></section>
       <section><h2>Revenue by day</h2><div id="chart"></div></section>
+      <section><h2>Forecast accuracy</h2>${acc.all.products ? `<p class="soft">Error on the latest 14 days, which no model saw while it was being chosen. Error = total |actual − forecast| / total actual, lower is better. The last column is what the system uses: the best model for each product, chosen on earlier weeks.</p><div class="scroll"><table><tr><th>Products<th class="r">Count<th class="r">28-day average<th class="r">Weekday profile<th class="r">Poisson regression<th class="r">Chosen per product</tr>${accRow("All products", acc.all)}${Object.entries(acc.by_class).map(([k, g]) => accRow(`Class ${k}`, g)).join("")}</table></div><p class="small soft">Products still learning: ${num(acc.learning.new)} new, ${num(acc.learning.learning)} with too little history for a backtest.</p>` : "<p>Accuracy appears after about three months of sales.</p>"}</section>
       <section><h2>Stock turnover by category</h2><p class="soft">How many times the average stock was sold in the period, at cost.</p><div class="scroll"><table><tr><th>Category<th><th class="r">Turnover<th class="r">Days to sell<th class="r">Average stock</tr>${turn.rows.map(tRow).join("")}${tRow(turn.total)}</table></div></section>
       <section><div class="head in"><div><h2>ABC analysis by revenue</h2><span class="soft">${groups.map(g => `${g.c}: ${num(g.n)} ${g.n === 1 ? "product" : "products"}, ${pct(g.share)} of revenue`).join(". ")}.</span></div><button id="csv">Download CSV</button></div><div class="scroll"><table><tr><th>Class<th>Product<th>Category<th class="r">Units<th class="r">Revenue<th><th class="r">Cumulative<th class="r">Profit</tr>${abc.map(r => `<tr><td><span class="cls ${r.cls}">${r.cls}</span><td>${prod(r.name)}<td>${esc(r.category)}<td class="r">${num(r.units)}<td class="r">${uah(r.revenue)}<td style="width:20%"><span class="mini" style="width:${r.revenue / max * 100}%"></span><td class="r">${pct(r.cumulative)}<td class="r">${uah(r.profit)}</tr>`).join("")}</table></div></section>`;
     salesChart($("#chart"), sales);
@@ -303,11 +334,58 @@ const pages = {
 
   async alerts(main) {
     const list = await api("alerts"), boss = state.user.role !== "salesperson";
-    const G = { out: ["Out of stock", "Nothing left on the sales floor or in the warehouse."], low: ["At or below the minimum", "Total stock has reached the minimum set for the product."], refill: ["Empty shelf", "The warehouse has this product. Move some to the sales floor."] };
+    const G = { out: ["Out of stock", "Nothing left on the sales floor or in the warehouse."], low: ["At or below the minimum", "Total stock has reached the minimum set for the product."], refill: ["Empty shelf", "The warehouse has this product. Move some to the sales floor."], expired: ["Expired goods", "They cannot be sold. A manager writes them off on the Expiry page."], expiring: ["Will not sell in time", "The forecast says these units will still be on the shelf after their expiry date."] };
     main.innerHTML = `<div class="head"><div><h1>Notifications</h1><p class="soft">They close by themselves when the stock is back.</p></div></div>` + (Object.entries(G).map(([k, [title, text]]) => {
       const g = list.filter(a => a.kind === k);
+      if (g.length && (k === "expired" || k === "expiring")) return `<section><h2>${title} ${pill(g.length, k === "expired" ? "red" : "amber")}</h2><p class="soft">${text}</p><table><tr><th>Product<th class="r">Units<th class="r">${k === "expired" ? "Expired" : "Expires"}</tr>${g.map(a => `<tr><td>${prod(a.name, boss && a.product_id)}<td class="r">${num(a.qty)}<td class="r">${day(a.expires_on)}</tr>`).join("")}</table></section>`;
       return g.length ? `<section><h2>${title} ${pill(g.length, { out: "red", low: "amber", refill: "blue" }[k])}</h2><p class="soft">${text}</p><table><tr><th>Product<th class="r">In stock<th class="r">Minimum<th class="r">Since</tr>${g.map(a => `<tr><td>${prod(a.name, boss && a.product_id)}<td class="r">${num(a.on_hand)}<td class="r">${num(a.min_stock)}<td class="r">${day(a.created_at)}, ${a.created_at.slice(11, 16)}</tr>`).join("")}</table></section>` : "";
     }).join("") || "<section>All products are above their minimum.</section>");
+  },
+
+  async expiry(main) {
+    const list = await api("expiry"), risk = list.reduce((t, p) => t + p.risk_value, 0);
+    const state_ = p => p.status === "expired" ? pill("Expired goods", "red") : p.status === "risk" ? pill(`${num(p.risk_qty)} units will not sell in time`, "amber") : pill("On track", "green");
+    main.innerHTML = `<div class="head"><div><h1>Expiry</h1><p class="soft">Goods with a shelf life are kept in batches. The batch that expires first sells first, and expired goods are never sold. “Will not sell in time” comes from the demand forecast.</p></div></div>
+      ${list.length ? `<section class="figures"><div><div class="num">${uah(risk)}</div><span class="soft">at cost, expired or expected to expire unsold</span></div><div><div class="num">${num(list.filter(p => p.status !== "ok").length)}</div><span class="soft">products need attention</span></div></section>` : ""}
+      ${list.map(p => `<section><div class="head in"><div><h2>${prod(p.name, p.product_id)}</h2>${state_(p)} <span class="soft small">shelf life ${days(p.shelf_life_days)}, ${num(p.units)} units in stock</span></div>${p.expired_qty ? `<button class="main" data-writeoff="${p.product_id}">Write off ${num(p.expired_qty)} expired</button>` : ""}</div>
+        <table><tr><th>Where<th class="r">Units<th>Expires<th></tr>${p.batches.map(b => `<tr><td>${esc(b.location)}<td class="r">${num(b.qty)}<td>${day(b.expires_on)}<td>${b.expired ? pill("Expired", "red") : b.days_left <= 1 ? pill(b.days_left ? "Tomorrow" : "Today", "amber") : days(b.days_left)}</tr>`).join("")}</table></section>`).join("") || `<section><h2>No batches yet</h2><p>Give a product a shelf life (Products, Edit) and its stock is tracked by expiry date from then on.</p></section>`}`;
+    main.onclick = e => {
+      const b = e.target.closest("[data-writeoff]"); if (!b) return;
+      act(b, async () => { const r = await api("expiry/writeoff", { product_id: +b.dataset.writeoff }); toast(`${num(r.written_off)} expired units written off`); badge(); await pages.expiry(main); });
+    };
+  },
+
+  async import(main) {
+    const TEMPLATE = {
+      products: [["sku", "name", "cost", "price", "barcode", "category", "supplier", "min_stock", "pack_size", "shelf_life_days", "daily_estimate", "stock_warehouse", "stock_floor"], ["MILK-1", "Milk 2.5%, 900 ml", "34", "46", "", "Dairy", "Dairy Dale", "20", "12", "7", "10", "60", "24"]],
+      sales: [["date", "sku", "qty", "price"], ["2026-11-01", "MILK-1", "12", ""]],
+    };
+    const NUM = { products: ["cost", "price", "min_stock", "pack_size", "shelf_life_days", "daily_estimate", "stock_warehouse", "stock_floor"], sales: ["qty", "price"] };
+    const box = (kind, title, text) => `<section><h2>${title}</h2><p class="soft">${text}</p><div class="row" style="align-items:center"><button data-t="${kind}">Download template</button><input type="file" accept=".csv,text/csv" data-f="${kind}" aria-label="${title}, CSV file"><button class="main" data-go="${kind}" disabled>Import</button></div><p class="small soft" data-m="${kind}"></p></section>`;
+    main.innerHTML = `<div class="head"><div><h1>Import</h1><p class="soft">Bring a store's own data in from CSV files (Excel: Save as CSV). Import products first, then sales history. If anything in a file is wrong, nothing is imported and the message names the row.</p></div></div>
+      ${box("products", "1. Products and opening stock", "Required columns: sku, name, cost, price. Optional: barcode (made up if empty), category, supplier, min_stock, pack_size, shelf_life_days, daily_estimate (expected sales per day for a new product), stock_warehouse, stock_floor. A known SKU is updated; a new one is created together with its category and supplier, and its opening stock is booked as a receipt.")}
+      ${box("sales", "2. Sales history", "Required columns: date (YYYY-MM-DD), sku or barcode, qty. Optional: price. One row per product per day is best. This is history for the forecast: it does not change today's stock. Days without stock cannot be told apart, so they count as normal days. Three months or more give the full forecast.")}`;
+    const data = {};
+    main.onchange = async e => {
+      const kind = e.target.dataset.f; if (!kind) return;
+      const file = e.target.files[0], note = $(`[data-m="${kind}"]`, main), go = $(`[data-go="${kind}"]`, main);
+      data[kind] = null; go.disabled = true; if (!file) return note.textContent = "";
+      try {
+        let rows = typed(parseCsv(await file.text()), NUM[kind]);
+        if (kind === "sales") rows = rows.map(({ date, ...r }) => ({ ...r, day: isoDate(date || "") }));
+        if (!rows.length) throw new Error("The file has no rows.");
+        data[kind] = rows; go.disabled = false; note.textContent = `${num(rows.length)} rows read from ${file.name}. Press Import to save them.`;
+      } catch (err) { note.textContent = err.message; }
+    };
+    main.onclick = e => {
+      const b = e.target.closest("button"), d = b?.dataset; if (!d) return;
+      if (d.t) csv(`${d.t}-template.csv`, TEMPLATE[d.t][0], [TEMPLATE[d.t][1]]);
+      if (d.go) act(b, async () => {
+        const r = await api("import/" + d.go, { rows: data[d.go] }); data[d.go] = null; b.disabled = true;
+        $(`[data-m="${d.go}"]`, main).textContent = d.go === "products" ? `Done: ${num(r.created)} products created, ${num(r.updated)} updated.` : `Done: ${num(r.imported)} sales imported.`;
+        state.meta = await api("meta"); badge(); toast("Import finished");
+      });
+    };
   },
 
   async users(main) {
@@ -322,28 +400,29 @@ const pages = {
 
 function productForm(p) {
   const v = k => esc(p?.[k]);
-  dialog(`<h2>${p ? "Edit product" : "Add product"}</h2><div class="grid"><label class="wide">Name<input name="name" required maxlength="120" value="${v("name")}"></label><label>SKU<input name="sku" required maxlength="40" value="${v("sku")}"></label><label>Barcode, 8 to 14 digits<input name="barcode" required pattern="[0-9]{8,14}" value="${v("barcode")}"></label><label>Category<select name="category_id">${options(state.meta.categories, p?.category_id)}</select></label><label>Supplier<select name="supplier_id">${options(state.meta.suppliers, p?.supplier_id)}</select></label><label>Cost, ₴<input name="cost" type="number" min="0" step="0.01" required value="${v("cost")}"></label><label>Price, ₴<input name="price" type="number" min="0" step="0.01" required value="${v("price")}"></label><label>Minimum stock<input name="min_stock" type="number" min="0" required value="${p ? p.min_stock : 10}"></label><label>Units in a supplier pack<input name="pack_size" type="number" min="1" required value="${p ? p.pack_size : 1}"></label><label class="wide"><input type="checkbox" name="active" ${!p || p.active ? "checked" : ""}>On sale (clear to archive)</label></div>`,
+  dialog(`<h2>${p ? "Edit product" : "Add product"}</h2><div class="grid"><label class="wide">Name<input name="name" required maxlength="120" value="${v("name")}"></label><label>SKU<input name="sku" required maxlength="40" value="${v("sku")}"></label><label>Barcode, 8 to 14 digits<input name="barcode" required pattern="[0-9]{8,14}" value="${v("barcode")}"></label><label>Category<select name="category_id">${options(state.meta.categories, p?.category_id)}</select></label><label>Supplier<select name="supplier_id">${options(state.meta.suppliers, p?.supplier_id)}</select></label><label>Cost, ₴<input name="cost" type="number" min="0" step="0.01" required value="${v("cost")}"></label><label>Price, ₴<input name="price" type="number" min="0" step="0.01" required value="${v("price")}"></label><label>Minimum stock<input name="min_stock" type="number" min="0" required value="${p ? p.min_stock : 10}"></label><label>Units in a supplier pack<input name="pack_size" type="number" min="1" required value="${p ? p.pack_size : 1}"></label><label>Shelf life, days (0 = does not expire)<input name="shelf_life_days" type="number" min="0" required value="${p ? p.shelf_life_days : 0}"></label><label>Expected sales per day, for a new product (optional)<input name="daily_estimate" type="number" min="0" step="0.1" value="${p ? p.daily_estimate : 0}"></label><label class="wide"><input type="checkbox" name="active" ${!p || p.active ? "checked" : ""}>On sale (clear to archive)</label></div>`,
     { label: p ? "Save changes" : "Add product", run: async f => {
       const b = Object.fromEntries(f); b.active = f.has("active");
-      for (const k of ["category_id", "supplier_id", "cost", "price", "min_stock", "pack_size"]) b[k] = +b[k];
+      for (const k of ["category_id", "supplier_id", "cost", "price", "min_stock", "pack_size", "shelf_life_days", "daily_estimate"]) b[k] = +b[k] || 0;
       await api(p ? "products/" + p.id : "products", b, p ? "PUT" : "POST"); await refresh(p ? "Changes saved" : "Product added");
     } });
 }
 async function showForecast(id) {
   const [{ rows }, { forecast: f }] = await Promise.all([api("recommendations"), api("forecast/" + id)]), r = rows.find(x => x.id === id);
   if (!r) throw new Error("This product is archived.");
-  const d = dialog(`<h2>${emoji(r.name)} ${esc(r.name)}</h2><p>${stockNote(r)} ${r.order_in_days === 0 ? `Order <b>${num(r.qty)}</b> today.` : r.order_in_days ? `Next order in ${days(r.order_in_days)}.` : "No order needed in the next 45 days."}</p>${f ? `<div class="legend"><span><i class="key" style="width:18px;border-top:2px solid var(--green)"></i>units sold</span><span><i class="key" style="width:18px;border-top:2px dashed var(--violet)"></i>forecast, with 80% range</span></div><div id="fc"></div>
+  const d = dialog(`<h2>${emoji(r.name)} ${esc(r.name)}</h2><p>${stockNote(r)} ${r.order_in_days === 0 ? `Order <b>${num(r.qty)}</b> today.` : r.order_in_days ? `Next order in ${days(r.order_in_days)}.` : "No order needed in the next 45 days."}</p>${r.status !== "ready" ? `<p>${learn(r)}${r.status === "new" ? `Only ${days(r.usable_days)} of sales so far, so the forecast is cautious: the safety stock is 50% larger${r.daily_estimate ? ` and your estimate of ${num(r.daily_estimate, 1)} a day is blended with the real sales` : ". Give an expected daily demand in the product to help it"}.` : `${days(r.usable_days)} of sales is not enough to test the models yet, so the safety stock is 25% larger until it is.`}</p>` : ""}${f ? `<div class="legend"><span><i class="key" style="width:18px;border-top:2px solid var(--green)"></i>units sold</span><span><i class="key" style="width:18px;border-top:2px dashed var(--violet)"></i>forecast, with 80% range</span></div><div id="fc"></div>
     <p class="small soft" style="margin-top:8px">Model: ${MODEL[f.model]}.${f.error == null ? "" : ` Daily error on the last 14 days: ${pct(f.error)}, against ${pct(f.baseline_error)} for a plain average.`} Gaps in the solid line are days without stock or sales; the forecast skips them.</p>
-    <table><tr><td>Expected sales during delivery (${days(r.lead_time_days)})<td class="r">${num(r.demand_lead, 1)}</tr><tr><td>Safety stock for 95% availability<td class="r">${num(r.safety_stock)}</tr><tr><td>Order when stock plus deliveries falls to<td class="r">${num(r.reorder_point)}</tr></table>` : "<p>The forecast appears after the first full day of sales.</p>"}`);
+    <table><tr><td>Expected sales during delivery (${days(r.lead_time_days)})<td class="r">${num(r.demand_lead, 1)}</tr><tr><td>Safety stock for ${pct(r.service_level)} availability (class ${r.abc})${r.lead_time_sd ? `, delivery off by ±${num(r.lead_time_sd, 1)} days` : ""}<td class="r">${num(r.safety_stock)}</tr>${r.shelf_life_days ? `<tr><td>Shelf life${r.shelf_limited ? ", the order is limited to what sells in time" : ""}<td class="r">${days(r.shelf_life_days)}</tr>` : ""}<tr><td>Order when stock plus deliveries falls to<td class="r">${num(r.reorder_point)}</tr></table>` : "<p>The forecast appears after the first full day of sales.</p>"}`);
   if (f) lineChart($("#fc", d), [...f.history.map(h => ({ day: h.day, a: h.usable ? h.qty : null, tip: `${day(h.day)}\n${h.usable ? h.qty + " sold" : "No stock or store closed"}` })), ...f.forecast.map(h => ({ day: h.day, b: h.qty, low: h.low, high: h.high, tip: `${day(h.day)}\nForecast ${num(h.qty, 1)}\nRange ${num(h.low)} to ${num(h.high)}` }))], { label: "Units sold and forecast" });
 }
 
 /* ---------- shell ---------- */
-const MENU = [["today", "Today", 1], ["checkout", "Checkout", 0], ["products", "Products", 0], ["stock", "Stock operations", 1], ["orders", "Orders", 1], ["reports", "Reports", 1], ["alerts", "Notifications", 0], ["users", "Users", 2]];
+const MENU = [["today", "Today", 1], ["checkout", "Checkout", 0], ["products", "Products", 0], ["stock", "Stock operations", 1], ["expiry", "Expiry", 1], ["orders", "Orders", 1], ["reports", "Reports", 1], ["import", "Import", 1], ["alerts", "Notifications", 0], ["users", "Users", 2]];
 const ICONS = {
   today: '<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>', checkout: '<path d="M3 4h2l2.4 11h10.2L20 7H6"/><circle cx="9" cy="19.5" r="1.3"/><circle cx="16.500" cy="19.500" r="1.300"/>',
   products: '<path d="M12 3l8 4.500v9L12 21l-8-4.500v-9z"/><path d="M4 7.500l8 4.500 8-4.500M12 12v9"/>', stock: '<path d="M4 8h14l-3.500-3.500M20 16H6l3.500 3.500"/>',
   orders: '<path d="M3 6h11v10H3zM14 10h4l3 3v3h-7z"/><circle cx="7.500" cy="18" r="1.800"/><circle cx="17.500" cy="18" r="1.800"/>', reports: '<path d="M5 20v-7M12 20V4M19 20v-11"/>',
+  expiry: '<circle cx="12" cy="13.500" r="7.500"/><path d="M12 9.500v4l2.500 1.500M9.500 3h5"/>', import: '<path d="M12 3v12M7 10.500l5 5 5-5M4 20h16"/>',
   alerts: '<path d="M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7zM10 20.500h4"/>', users: '<circle cx="12" cy="8" r="4"/><path d="M4.500 20.500c1-4 4-5.500 7.500-5.500s6.500 1.500 7.500 5.500"/>' };
 const setTheme = t => { document.documentElement.dataset.theme = t; try { localStorage.setItem("theme", t); } catch { /* private mode */ } };
 const level = () => ({ salesperson: 0, manager: 1, admin: 2 })[state.user.role];
@@ -368,7 +447,27 @@ function showLogin() {
     try { await api("login", Object.fromEntries(new FormData(e.target))); await start(); } catch (err) { $(".error").textContent = err.message; b.disabled = false; }
   };
 }
-async function start() { state.user = await api("me"); state.meta = await api("meta"); await route(); }
+function showSetup() {
+  $("#app").innerHTML = `<div class="login"><div class="shelf" aria-hidden="true">${[..."🥛🥐🍎🧀🍋☕🍞🥚🍫🍅🧃🍌🥖🥔🍦🧺"].map(e => `<span>${e}</span>`).join("")}</div><form>${BRAND}<p><b>Welcome.</b> How do you want to start?</p>
+    <label><input type="radio" name="mode" value="empty" checked>My own store. It starts empty: add products or import CSV files.</label>
+    <label><input type="radio" name="mode" value="demo">The demo store, with 15 months of simulated sales.</label>
+    <div id="admin"><label>Username<input name="username" required pattern="[a-z0-9._\\-]{3,40}" value="admin" autocomplete="username"></label><label>Your name<input name="full_name" required maxlength="80" value="Administrator"></label><label>Password, 8 characters or more<input name="password" type="password" required minlength="8" autocomplete="new-password"></label></div>
+    <button class="main">Start</button><p class="error" role="alert"></p></form></div>`;
+  const form = $(".login form"), admin = $("#admin");
+  form.onchange = () => { const demo = form.mode.value === "demo"; admin.style.display = demo ? "none" : ""; $$("input", admin).forEach(i => i.disabled = demo); };
+  form.onsubmit = async e => {
+    e.preventDefault(); const b = $("button", form), demo = form.mode.value === "demo"; b.disabled = true; b.textContent = demo ? "Creating the demo store, about 15 seconds…" : "Setting up…";
+    try {
+      const body = Object.fromEntries(new FormData(form)); await api("setup", body);
+      if (demo) { showLogin(); toast("Demo accounts: admin / admin123, manager / manager123, sales / sales123"); }
+      else { await api("login", { username: body.username, password: body.password }); await start(); }
+    } catch (err) { $(".error").textContent = err.message; b.disabled = false; b.textContent = "Start"; }
+  };
+}
+async function start() {
+  if ((await api("setup")).needed) return showSetup();
+  state.user = await api("me"); state.meta = await api("meta"); await route();
+}
 document.addEventListener("click", e => { const b = e.target.closest("[data-forecast]"); if (b) act(b, () => showForecast(+b.dataset.forecast)); });
 document.addEventListener("pointermove", e => { const t = e.target.closest?.("[data-tip]"); if (t) showTip(e, t.dataset.tip); else if (!e.target.closest?.("svg")) hideTip(); });
 addEventListener("hashchange", route);

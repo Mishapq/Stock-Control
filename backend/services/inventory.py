@@ -1,6 +1,12 @@
 """Stock rules. Every quantity change goes through move(), so the movement
-journal and the stock table can never disagree."""
-from datetime import datetime
+journal and the stock table can never disagree.
+
+Goods with a shelf life (products.shelf_life_days > 0) are also tracked in
+batches: one row per expiry date and location. Stock leaves the batch that
+expires first (FEFO). Expired batches are never sold, and write-offs and
+stocktake losses take them first.
+"""
+from datetime import date, datetime, timedelta
 
 from fastapi import HTTPException
 
@@ -20,8 +26,77 @@ def get_product(c, product_id):
     return p
 
 
-def move(c, user, kind, product, qty, from_id=None, to_id=None, doc="", note="", unit_cost=None):
+# ---------- batches ----------
+def default_expiry(product):
+    return (date.today() + timedelta(days=int(product["shelf_life_days"]))).isoformat()
+
+
+def add_batch(c, product_id, location_id, qty, expires_on):
+    row = c.one("SELECT id FROM batches WHERE product_id = ? AND location_id = ? AND expires_on = ?",
+                (product_id, location_id, expires_on))
+    if row:
+        c.run("UPDATE batches SET qty = qty + ? WHERE id = ?", (qty, row["id"]))
+    else:
+        c.run("INSERT INTO batches (product_id, location_id, qty, expires_on) VALUES (?,?,?,?)",
+              (product_id, location_id, qty, expires_on))
+
+
+def take_batches(c, product_id, location_id, qty, expired_first=False):
+    """Remove qty from the batches of one location and return [(expires_on, qty)].
+    Normal order: the batch that expires first, expired batches last (they must not be sold).
+    expired_first=True is for write-offs and stocktake losses."""
+    rows = c.all("SELECT id, qty, expires_on FROM batches WHERE product_id = ? AND location_id = ? "
+                 "ORDER BY expires_on, id", (product_id, location_id))
+    today = date.today().isoformat()
+    stale = [r for r in rows if r["expires_on"] < today]
+    fresh = [r for r in rows if r["expires_on"] >= today]
+    taken = []
+    for r in (stale + fresh if expired_first else fresh + stale):
+        if qty <= 0:
+            break
+        n = min(r["qty"], qty)
+        if n == r["qty"]:
+            c.run("DELETE FROM batches WHERE id = ?", (r["id"],))
+        else:
+            c.run("UPDATE batches SET qty = qty - ? WHERE id = ?", (n, r["id"]))
+        taken.append((r["expires_on"], n))
+        qty -= n
+    return taken
+
+
+def expired_qty(c, product_id, location_id):
+    row = c.one("SELECT COALESCE(SUM(qty), 0) AS q FROM batches WHERE product_id = ? AND location_id = ? "
+                "AND expires_on < ?", (product_id, location_id, date.today().isoformat()))
+    return int(row["q"])
+
+
+def sync_batches(c, product):
+    """Make batches agree with stock after a product gets or loses a shelf life.
+    Goods already in stock get the default expiry date, which is the best available guess."""
+    pid = product["id"]
+    if int(product["shelf_life_days"]) <= 0:
+        c.run("DELETE FROM batches WHERE product_id = ?", (pid,))
+        return
+    for s in c.all("SELECT location_id, qty FROM stock WHERE product_id = ?", (pid,)):
+        tracked = c.one("SELECT COALESCE(SUM(qty), 0) AS q FROM batches WHERE product_id = ? AND location_id = ?",
+                        (pid, s["location_id"]))["q"]
+        if s["qty"] > tracked:
+            add_batch(c, pid, s["location_id"], int(s["qty"] - tracked), default_expiry(product))
+        elif s["qty"] < tracked:
+            take_batches(c, pid, s["location_id"], int(tracked - s["qty"]), expired_first=True)
+
+
+# ---------- movements ----------
+def move(c, user, kind, product, qty, from_id=None, to_id=None, doc="", note="", unit_cost=None, expires_on=None):
+    perishable = int(product.get("shelf_life_days") or 0) > 0
     if from_id:
+        if kind == "sale" and perishable:
+            old = expired_qty(c, product["id"], from_id)
+            if old:
+                have = c.one("SELECT COALESCE(qty, 0) AS qty FROM stock WHERE product_id = ? AND location_id = ?",
+                             (product["id"], from_id))
+                if qty > (have["qty"] if have else 0) - old:
+                    raise HTTPException(409, f"{product['name']}: {old} expired units must be written off first.")
         # The condition makes overselling impossible even with parallel checkouts.
         done = c.run("UPDATE stock SET qty = qty - ? WHERE product_id = ? AND location_id = ? AND qty >= ?",
                      (qty, product["id"], from_id, qty))
@@ -33,6 +108,16 @@ def move(c, user, kind, product, qty, from_id=None, to_id=None, doc="", note="",
         c.run("INSERT INTO stock (product_id, location_id, qty) VALUES (?,?,?) "
               "ON CONFLICT (product_id, location_id) DO UPDATE SET qty = stock.qty + excluded.qty",
               (product["id"], to_id, qty))
+    if perishable:
+        taken = []
+        if from_id:
+            taken = take_batches(c, product["id"], from_id, qty, expired_first=kind in ("writeoff", "count"))
+        if to_id:
+            for expiry, n in taken:                                  # a transfer keeps the expiry dates
+                add_batch(c, product["id"], to_id, n, expiry)
+            rest = qty - sum(n for _, n in taken)
+            if rest > 0:                                             # receipts, counted surplus
+                add_batch(c, product["id"], to_id, rest, expires_on or default_expiry(product))
     ts = now()
     c.run("INSERT INTO movements (ts, day, type, product_id, from_id, to_id, qty, unit_price, unit_cost, "
           "user_id, doc, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
