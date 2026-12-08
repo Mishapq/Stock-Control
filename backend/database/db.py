@@ -22,7 +22,7 @@ else:
     IntegrityError = sqlite3.IntegrityError
 
 TABLES = [
-    "sessions", "alerts", "movements", "order_items", "orders", "stock",
+    "sessions", "alerts", "batches", "movements", "order_items", "orders", "stock",
     "products", "locations", "suppliers", "categories", "users",
 ]
 
@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS categories (id {PK}, name TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS suppliers (
     id {PK}, name TEXT NOT NULL UNIQUE, email TEXT NOT NULL DEFAULT '',
     lead_time_days INTEGER NOT NULL CHECK (lead_time_days BETWEEN 1 AND 30),
-    review_days INTEGER NOT NULL DEFAULT 7 CHECK (review_days BETWEEN 1 AND 14));
+    review_days INTEGER NOT NULL DEFAULT 7 CHECK (review_days BETWEEN 1 AND 14),
+    lead_time_sd NUMERIC(6,2) NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS locations (
     id {PK}, name TEXT NOT NULL UNIQUE,
     kind TEXT NOT NULL UNIQUE CHECK (kind IN ('warehouse','floor')));
@@ -50,7 +51,14 @@ CREATE TABLE IF NOT EXISTS products (
     price NUMERIC(12,2) NOT NULL CHECK (price >= 0),
     min_stock INTEGER NOT NULL DEFAULT 0 CHECK (min_stock >= 0),
     pack_size INTEGER NOT NULL DEFAULT 1 CHECK (pack_size >= 1),
-    active INTEGER NOT NULL DEFAULT 1);
+    active INTEGER NOT NULL DEFAULT 1,
+    shelf_life_days INTEGER NOT NULL DEFAULT 0 CHECK (shelf_life_days >= 0),
+    daily_estimate NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (daily_estimate >= 0));
+CREATE TABLE IF NOT EXISTS batches (
+    id {PK}, product_id INTEGER NOT NULL REFERENCES products(id),
+    location_id INTEGER NOT NULL REFERENCES locations(id),
+    qty INTEGER NOT NULL CHECK (qty > 0), expires_on DATE NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_batches_product ON batches(product_id, location_id, expires_on);
 CREATE TABLE IF NOT EXISTS stock (
     product_id INTEGER NOT NULL REFERENCES products(id),
     location_id INTEGER NOT NULL REFERENCES locations(id),
@@ -145,10 +153,30 @@ def tx():
         raw.close()
 
 
+# Columns added after the first release: (table, column, definition)
+NEW_COLUMNS = [
+    ("products", "shelf_life_days", "INTEGER NOT NULL DEFAULT 0"),
+    ("products", "daily_estimate", "NUMERIC(12,2) NOT NULL DEFAULT 0"),
+    ("suppliers", "lead_time_sd", "NUMERIC(6,2) NOT NULL DEFAULT 0"),
+]
+
+
+def columns(c, table):
+    if IS_PG:
+        rows = c.all("SELECT column_name AS name FROM information_schema.columns WHERE table_name = ?", (table,))
+    else:
+        rows = c.all(f"PRAGMA table_info({table})")
+    return {r["name"] for r in rows}
+
+
 def create_schema(c):
+    """Create missing tables and add the columns that older databases do not have yet."""
     pk = "SERIAL PRIMARY KEY" if IS_PG else "INTEGER PRIMARY KEY AUTOINCREMENT"
     for statement in SCHEMA.replace("{PK}", pk).split(";"):
         c.run(statement)
+    for table, column, definition in NEW_COLUMNS:
+        if column not in columns(c, table):
+            c.run(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
 def drop_all(c):
