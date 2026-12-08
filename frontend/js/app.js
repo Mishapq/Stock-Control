@@ -102,7 +102,7 @@ function showTip(e, text) {
 }
 const hideTip = () => $("#tip").hidden = true;
 function niceMax(v) {
-  if (v <= 4) return 4;
+  if (v <= 40) return Math.max(4, Math.ceil(v / 4) * 4);   // whole numbers on all four grid lines
   const p = 10 ** Math.floor(Math.log10(v));
   return [1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10].map(m => m * p).find(m => m >= v);
 }
@@ -364,7 +364,7 @@ const pages = {
     const box = (kind, title, text) => `<section><h2>${title}</h2><p class="soft">${text}</p><div class="row" style="align-items:center"><button data-t="${kind}">Download template</button><input type="file" accept=".csv,text/csv" data-f="${kind}" aria-label="${title}, CSV file"><button class="main" data-go="${kind}" disabled>Import</button></div><p class="small soft" data-m="${kind}"></p></section>`;
     main.innerHTML = `<div class="head"><div><h1>Import</h1><p class="soft">Bring a store's own data in from CSV files (Excel: Save as CSV). Import products first, then sales history. If anything in a file is wrong, nothing is imported and the message names the row.</p></div></div>
       ${box("products", "1. Products and opening stock", "Required columns: sku, name, cost, price. Optional: barcode (made up if empty), category, supplier, min_stock, pack_size, shelf_life_days, daily_estimate (expected sales per day for a new product), stock_warehouse, stock_floor. A known SKU is updated; a new one is created together with its category and supplier, and its opening stock is booked as a receipt.")}
-      ${box("sales", "2. Sales history", "Required columns: date (YYYY-MM-DD), sku or barcode, qty. Optional: price. One row per product per day is best. This is history for the forecast: it does not change today's stock. Days without stock cannot be told apart, so they count as normal days. Three months or more give the full forecast.")}`;
+      ${box("sales", "2. Sales history", "Required columns: date (YYYY-MM-DD), sku or barcode, qty. Optional: price. One row per product per day is best. This is history for the forecast: it does not change today's stock. Importing the same product and day again replaces the earlier import. Days without stock cannot be told apart, so they count as normal days. Three months or more give the full forecast.")}`;
     const data = {};
     main.onchange = async e => {
       const kind = e.target.dataset.f; if (!kind) return;

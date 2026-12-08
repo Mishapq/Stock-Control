@@ -78,7 +78,7 @@ Days when a product was out of stock are skipped: zero sales from an empty shelf
 
 **Expiry.** Products with a shelf life are tracked in batches (expiry date and location). Receipts without a date get today + shelf life. Sales and transfers take the batch that expires first; expired batches are never sold, and write-offs and stocktake losses take them first. A transfer keeps the expiry dates. Units *at risk* are found by laying the forecast over the batches in expiry order: what the forecast cannot sell before a batch expires is reported on the Expiry and Notifications pages.
 
-**Import.** Two CSV files (the templates can be downloaded on the Import page): products with opening stock, and sales history. A bad row stops the whole import and the message names it. Opening stock counts as stock that was there all along, and imported sales do not change today's stock. Days when a product was out of stock cannot be known from history alone, so imported days count as normal.
+**Import.** Two CSV files (the templates can be downloaded on the Import page): products with opening stock, and sales history. A bad row stops the whole import and the message names it. Opening stock counts as stock that was there all along, and imported sales do not change today's stock. Importing the same product and day again replaces the earlier import, so loading a file twice is safe. Keep all sales of one product and day in one file. Days when a product was out of stock cannot be known from history alone, so imported days count as normal.
 
 **ABC analysis.** Products are sorted by revenue: A is the first 80%, B the next 15%, C the rest.
 

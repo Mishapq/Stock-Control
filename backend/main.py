@@ -520,7 +520,8 @@ def import_products(body: ImportRows, user: dict = Depends(manager)):
 @app.post("/api/import/sales")
 def import_sales(body: ImportRows, user: dict = Depends(manager)):
     """Past sales for the forecast (date, SKU or barcode, quantity, optional price).
-    They are history only: they do not change the stock that is on the shelves now."""
+    They are history only: they do not change the stock that is on the shelves now.
+    Importing a product's day again replaces what was imported for that day."""
     rows = validated(ImportSale, body.rows, 2)
     if any(r.day >= date.today() for r in rows):
         raise HTTPException(400, "Nothing was imported. Sales must be dated before today.")
@@ -538,6 +539,9 @@ def import_sales(body: ImportRows, user: dict = Depends(manager)):
                             p["price"] if r.price is None else r.price, p["cost"], user["id"], "Import", ""))
         if unknown:
             raise HTTPException(400, "Nothing was imported. Unknown products: " + ", ".join(sorted(unknown)[:8]) + ".")
+        # A day imported before is replaced, so loading the same file twice does not double the history.
+        c.many("DELETE FROM movements WHERE type = 'sale' AND doc = 'Import' AND product_id = ? AND day = ?",
+               sorted({(m[3], m[1]) for m in journal}))
         c.many("INSERT INTO movements (ts, day, type, product_id, from_id, to_id, qty, unit_price, unit_cost, "
                "user_id, doc, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", journal)
     forecast.clear_cache()

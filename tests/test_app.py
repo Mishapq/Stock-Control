@@ -374,6 +374,33 @@ def test_import_products_and_sales(boss):
     assert row["status"] == "new" and row["usable_days"] == 2
 
 
+def test_repeated_sales_import_does_not_double_history(boss, item):
+    sku, day = boss.product(item)["sku"], (date.today() - timedelta(days=3)).isoformat()
+
+    def imported():
+        with db.tx() as c:
+            return c.one("SELECT COALESCE(SUM(qty), 0) AS q FROM movements WHERE product_id = ? AND doc = 'Import'",
+                         (item,))["q"]
+
+    rows = [{"day": day, "sku": sku, "qty": 5}, {"day": day, "sku": sku, "qty": 2}]
+    for _ in range(2):
+        assert boss.call("POST", "/api/import/sales", {"rows": rows})[0] == 200
+        assert imported() == 7
+    assert boss.call("POST", "/api/import/sales", {"rows": [{"day": day, "sku": sku, "qty": 4}]})[0] == 200
+    assert imported() == 4
+    assert (boss.product(item)["floor"], boss.product(item)["warehouse"]) == (10, 20)
+
+
+def test_expired_goods_do_not_count_as_stock_for_orders(boss):
+    pid = perishable(boss)
+    assert receive(boss, pid, 50, 1, date.today() - timedelta(days=1))[0] == 200
+    rec = next(r for r in boss.get("/api/recommendations")["rows"] if r["id"] == pid)
+    assert rec["on_hand"] == 0 and rec["order_in_days"] == 0 and rec["qty"] > 0
+    assert receive(boss, pid, 50, 1, date.today() + timedelta(days=4))[0] == 200
+    rec = next(r for r in boss.get("/api/recommendations")["rows"] if r["id"] == pid)
+    assert rec["on_hand"] == 50 and rec["order_in_days"] != 0
+
+
 def test_import_needs_the_manager_role(seller):
     assert seller.call("POST", "/api/import/products", {"rows": [{"sku": "a"}]})[0] == 403
 

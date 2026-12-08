@@ -257,10 +257,13 @@ def recommendations(c):
         "SELECT p.id, p.sku, p.name, p.cost, p.price, p.min_stock, p.pack_size, p.supplier_id, "
         "p.shelf_life_days, p.daily_estimate, s.name AS supplier, s.lead_time_days, s.review_days, s.lead_time_sd, "
         "(SELECT COALESCE(SUM(qty), 0) FROM stock WHERE product_id = p.id) AS on_hand, "
+        "(SELECT COALESCE(SUM(qty), 0) FROM batches WHERE product_id = p.id AND expires_on < ?) AS expired, "
         "(SELECT COALESCE(SUM(i.qty), 0) FROM order_items i JOIN orders o ON o.id = i.order_id "
         " WHERE i.product_id = p.id AND o.status = 'ordered') AS on_order "
-        "FROM products p JOIN suppliers s ON s.id = p.supplier_id WHERE p.active = 1 ORDER BY p.name")
+        "FROM products p JOIN suppliers s ON s.id = p.supplier_id WHERE p.active = 1 ORDER BY p.name",
+        (date.today().isoformat(),))
     for r in rows:
+        r["on_hand"] = max(0, int(r["on_hand"]) - int(r["expired"]))      # expired goods cannot cover demand
         f = forecasts.get(r["id"])
         mean, sigma = (f["forecast"], f["sigma"]) if f else (np.zeros(HORIZON), 0.0)
         status = f["status"] if f else "new"
