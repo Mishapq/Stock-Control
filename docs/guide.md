@@ -21,7 +21,14 @@ The browser opens by itself. The usual address is http://127.0.0.1:8000. If anot
 
 These are demo passwords. Change them on the Users page before any real use.
 
-The first start creates a **fictional** store: 36 products and 15 months of simulated sales that end yesterday. **Before a presentation, run `reset_demo.bat`** (or `.venv/bin/python -m backend.database.seed --reset`) so that the history ends yesterday again. This deletes everything you have entered.
+The first start shows a **first-run screen** with two choices:
+
+- **My own store** creates an empty database (the warehouse and the sales floor) and the first administrator, with the username and password you type. Then add products one by one, or use the **Import** page (see below).
+- **The demo store** creates a **fictional** store: 39 products and 15 months of simulated sales that end yesterday, and the three demo accounts below.
+
+**Before a presentation, run `reset_demo.bat`** (or `.venv/bin/python -m backend.database.seed --reset`) so that the history ends yesterday again. `reset_empty.bat` (`--empty`) wipes everything and brings the first-run screen back. Both delete everything you have entered. The environment variable `STOCKCONTROL_DEMO=1` skips the first-run screen and loads the demo store on an empty database.
+
+Where the data lives: one file, `stockcontrol.db` (SQLite) in the project folder, or PostgreSQL when `DATABASE_URL` is set. `STOCKCONTROL_DB` moves the SQLite file, so one file per company is the simple way to keep stores apart. Passwords are stored as scrypt hashes. New accounts are created by an administrator on the Users page; there is no self-registration. Databases from earlier versions are upgraded automatically at start.
 
 ## Demo script (5 minutes)
 
@@ -30,7 +37,10 @@ The first start creates a **fictional** store: 36 products and 15 months of simu
 3. In **Orders**, find the North Grocery Wholesale section, which includes the coffee, and click Create order. Then click Receive on the new order. The stock goes up and the recommendation disappears.
 4. In **Notifications**, the coffee is now under Empty shelf, because it is in the warehouse. In **Stock operations**, transfer some from the warehouse to the sales floor, and the notification closes.
 5. In **Checkout** (you can sign in as `sales`), enter the barcode `2000000000015` (milk), press Enter and click Complete sale.
-6. **Reports** shows sales dynamics, stock turnover and ABC analysis.
+6. **Reports** shows sales dynamics, forecast accuracy, stock turnover and ABC analysis.
+7. **Expiry** lists goods with a shelf life by batch. Croissants and bread show units that the forecast says will not sell in time.
+8. Open **Greek yogurt** or **Oat drink**: they are new products. The forecast page explains that the estimate is blended with the few days of sales so far, and that the safety stock is wider until the models can be tested.
+9. Start from an **empty store** (`reset_empty.bat`), then use **Import** with the templates to load products, opening stock and some sales history, and watch the forecast appear.
 
 ## Where each feature lives
 
@@ -38,13 +48,16 @@ The first start creates a **fictional** store: 36 products and 15 months of simu
 |---|---|
 | Receipt, sale, transfer, write-off, stocktake | `backend/services/inventory.py` |
 | Minimum stock monitoring, notifications | `backend/services/inventory.py`, `sync_alerts` |
-| Demand forecasting | `backend/services/forecast.py`, `fit` |
+| Batches, FEFO, expired goods | `backend/services/inventory.py`, `move`, `take_batches`; `backend/services/expiry.py` |
+| Demand forecasting, learning mode | `backend/services/forecast.py`, `fit` |
 | Order recommendations | `backend/services/forecast.py`, `plan` |
 | Sales dynamics, ABC analysis, turnover | `backend/services/reports.py` |
 | Sign-in and roles | `backend/security.py` |
 | REST API (interactive docs: the system address + `/docs`) | `backend/main.py` |
 | Database | `backend/database/db.py` |
-| Demo data | `backend/database/seed.py` |
+| Demo data, first-run setup | `backend/database/seed.py`, `POST /api/setup` |
+| CSV import | `POST /api/import/products`, `POST /api/import/sales`, Import page |
+| Policy simulation | `backend/evaluation.py` |
 | Web interface | `frontend/` |
 
 ## How the intelligent part works
@@ -53,16 +66,27 @@ The first start creates a **fictional** store: 36 products and 15 months of simu
 
 Days when a product was out of stock are skipped: zero sales from an empty shelf do not mean zero demand (censored demand).
 
-**Order quantity.** L is the delivery time (lead time), R is the number of days between orders (review period), σ is the daily forecast error, and z = 1.645 (95% service level).
+**New products (learning).** A product with fewer than 14 usable days of sales is *new*; one that has too little history for the backtest (about 84 days) is *learning*. If the manager entered an expected daily demand `e`, it counts as a prior worth 14 days of sales: forecast = (14 · e + units sold) / (14 + days with stock). With no estimate the plain average is used. Until the models can be tested, the forecast error σ is multiplied by 1.5 (new) or 1.25 (learning), so the safety stock is wider. Both statuses show as badges on Orders and in the forecast window.
 
-- Safety stock = z · σ · √L
+**Order quantity.** L is the delivery time (lead time), R is the number of days between orders (review period), σ is the daily forecast error, σL is how many days a delivery is usually off (a supplier setting), d is the average daily demand, and z comes from the service level: 98% for ABC class A, 95% for B (and for products not measured yet), 90% for C.
+
+- Safety stock = z · √(L · σ² + (d · σL)²). The second term is the delivery uncertainty; with σL = 0 it is the classic z · σ · √L.
 - Reorder point = max(demand during L + safety stock, minimum stock)
-- Target stock = max(demand during (L + R) + z · σ · √(L + R), reorder point + demand during R)
+- Target stock = max(demand during (L + R) + z · √((L + R) · σ² + (d · σL)²), reorder point + demand during R)
 - Order = target stock − stock on hand − stock on the way, rounded up to full packs
+- Shelf life S: the order is also limited to the forecast sales in the window from L to L + S days, minus the stock that will still be there when the delivery arrives, so goods are not ordered that cannot sell before they expire (at least one pack is ordered when stock is low).
+
+**Expiry.** Products with a shelf life are tracked in batches (expiry date and location). Receipts without a date get today + shelf life. Sales and transfers take the batch that expires first; expired batches are never sold, and write-offs and stocktake losses take them first. A transfer keeps the expiry dates. Units *at risk* are found by laying the forecast over the batches in expiry order: what the forecast cannot sell before a batch expires is reported on the Expiry and Notifications pages.
+
+**Import.** Two CSV files (the templates can be downloaded on the Import page): products with opening stock, and sales history. A bad row stops the whole import and the message names it. Opening stock counts as stock that was there all along, and imported sales do not change today's stock. Days when a product was out of stock cannot be known from history alone, so imported days count as normal.
 
 **ABC analysis.** Products are sorted by revenue: A is the first 80%, B the next 15%, C the rest.
 
 **Turnover** = cost of goods sold / average stock value at cost.
+
+## Evidence: ordering policies compared
+
+`python -m backend.evaluation` simulates the demo store under three ordering policies on identical random demand and late deliveries: the fixed manual minimum, forecast with safety stock, and the full StockControl logic. Result and reading: [evaluation.md](evaluation.md).
 
 ## PostgreSQL
 
